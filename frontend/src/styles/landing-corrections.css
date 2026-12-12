@@ -1,0 +1,79 @@
+.section-nav {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.section-nav a {
+  font: 500 13px Ubuntu;
+  padding: 8px 13px;
+  border-radius: 999px;
+  color: var(--muted);
+  transition: 0.2s;
+}
+.section-nav a:hover {
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+  color: var(--violet);
+}
+.extension-section {
+  scroll-margin-top: 58px;
+}
+.extension-section header > span,
+.contact-intro > span,
+.extension-features svg,
+.workflow-steps article > svg,
+.step-number {
+  color: var(--violet);
+}
+.extension-features article:hover {
+  border-color: var(--glow);
+}
+.workflow-steps:before {
+  background: linear-gradient(90deg, transparent, var(--glow), transparent);
+}
+.step-number {
+  border-color: var(--glow);
+}
+.extension-button {
+  background: var(--violet);
+}
+.dark .extension-button {
+  color: #2e1065;
+}
+.demo-success {
+  background: color-mix(in srgb, var(--violet) 13%, transparent);
+  color: var(--violet);
+}
+.extension-footer {
+  background: #0b1020;
+  color: #e4ddff;
+}
+.extension-brand svg {
+  color: var(--glow);
+}
+.extension-footer p {
+  color: #b9b6cc;
+}
+.extension-footer nav a:hover {
+  color: var(--glow);
+}
+.extension-footer small {
+  color: #9d9aac;
+}
+@media (max-width: 560px) {
+  .section-nav {
+    justify-content: space-evenly;
+    gap: 0;
+  }
+  .section-nav a {
+    padding: 8px 9px;
+    font-size: 12px;
+  }
+}

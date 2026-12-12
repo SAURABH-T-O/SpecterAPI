@@ -1,0 +1,111 @@
+.extension-section h2,
+.contact-intro h2 {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-weight: 700;
+  letter-spacing: -0.055em;
+}
+.contact-intro h2 {
+  align-items: flex-start;
+}
+.heading-light {
+  color: #fff;
+}
+.heading-violet {
+  background: linear-gradient(100deg, #ddd6fe 0%, #c084fc 43%, #9333ea 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.extension-section {
+  background: #0d0c11;
+}
+.workflow {
+  background: #101016;
+}
+.contact-section {
+  background: #0d0c11;
+}
+.extension-section header p,
+.contact-intro p {
+  color: #aaa6b5;
+}
+.extension-features article,
+.extension-contact {
+  background: #15131b;
+  border-color: #2c2736;
+  box-shadow: 0 16px 45px rgba(0, 0, 0, 0.22);
+}
+.extension-features h3 {
+  color: #f7f5fb;
+}
+.extension-features p,
+.workflow-steps p,
+.workflow-note {
+  color: #aaa6b5;
+}
+.section-nav {
+  background: rgba(13, 12, 17, 0.9);
+  border-color: #2c2736;
+}
+.extension-footer {
+  padding: 0;
+  background: #0d0c11;
+  border-top: 1px solid #5c5962;
+  display: block;
+  overflow: hidden;
+}
+.footer-meta {
+  height: 112px;
+  padding: 0 4vw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #85818f;
+}
+.footer-meta small {
+  color: #85818f;
+}
+.footer-meta nav {
+  display: flex;
+  gap: 20px;
+}
+.footer-meta nav a {
+  font-size: 13px;
+  color: #aaa6b5;
+}
+.footer-wordmark {
+  display: block;
+  font: 800 clamp(86px, 18vw, 350px)/0.77 Sora;
+  letter-spacing: -0.09em;
+  color: transparent;
+  background: linear-gradient(180deg, #2b2143, #110d1b 78%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  white-space: nowrap;
+  padding: 0 4vw 12px;
+  transition: filter 0.2s;
+}
+.footer-wordmark:hover {
+  filter: brightness(1.35);
+}
+@media (max-width: 560px) {
+  .extension-section h2 {
+    align-items: flex-start;
+  }
+  .footer-meta {
+    height: auto;
+    padding: 24px;
+    gap: 16px;
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .footer-wordmark {
+    font-size: 25vw;
+    padding-left: 22px;
+  }
+  .footer-meta nav {
+    gap: 14px;
+  }
+}
