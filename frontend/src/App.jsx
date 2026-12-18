@@ -48,6 +48,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AreaChart, Area, ResponsiveContainer, Tooltip } from "recharts";
+import { api, authenticatedApi } from "./api";
 import "./styles/app.css";
 import "./styles/mvp.css";
 import "./styles/landing-extensions.css";
@@ -120,20 +121,54 @@ function AppProvider({ children }) {
     localStorage.getItem("specter-theme") === "dark",
   );
   const [mode, setMode] = useState("empty");
-  const [projects, setProjects] = useState(() =>
-    JSON.parse(localStorage.getItem("specter-projects") || "[]"),
-  );
+  const [token, setToken] = useState(() => localStorage.getItem("specter-token"));
+  const [user, setUser] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState(() => localStorage.getItem("specter-selected-project"));
+  const [authReady, setAuthReady] = useState(false);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState("");
+  const signOut = () => {
+    localStorage.removeItem("specter-token");
+    localStorage.removeItem("specter-selected-project");
+    setToken(null); setUser(null); setProjects([]); setSelectedProjectId(null);
+  };
+  const loadProjects = async (activeToken = token) => {
+    if (!activeToken) return [];
+    setProjectsLoading(true); setProjectsError("");
+    try {
+      const data = await authenticatedApi("/api/projects", activeToken);
+      const rows = data.projects || [];
+      setProjects(rows);
+      setSelectedProjectId((current) => rows.some((p) => p.id === current) ? current : (rows[0]?.id || null));
+      return rows;
+    } catch (error) { setProjectsError(error.message); throw error; }
+    finally { setProjectsLoading(false); }
+  };
+  useEffect(() => {
+    const unauthorized = () => { signOut(); setAuthReady(true); };
+    window.addEventListener("specter:unauthorized", unauthorized);
+    if (!token) { setAuthReady(true); return () => window.removeEventListener("specter:unauthorized", unauthorized); }
+    authenticatedApi("/api/auth/me", token).then(({ user: currentUser }) => {
+      setUser(currentUser);
+    }).then(() => loadProjects(token)).catch(() => {
+      // Unauthorized responses clear the session through the global 401 event.
+      // A temporary project-list or network error should not sign the user out.
+      setProjectsError("Could not load workspace data. Please try again.");
+    }).finally(() => setAuthReady(true));
+    return () => window.removeEventListener("specter:unauthorized", unauthorized);
+  }, []);
+  useEffect(() => {
+    if (selectedProjectId) localStorage.setItem("specter-selected-project", selectedProjectId);
+    else localStorage.removeItem("specter-selected-project");
+  }, [selectedProjectId]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("specter-theme", dark ? "dark" : "light");
   }, [dark]);
-  useEffect(
-    () => localStorage.setItem("specter-projects", JSON.stringify(projects)),
-    [projects],
-  );
   return (
     <AppContext.Provider
-      value={{ dark, setDark, mode, setMode, projects, setProjects, demo }}
+      value={{ dark, setDark, mode, setMode, projects, setProjects, demo, token, setToken, user, setUser, signOut, authReady, selectedProjectId, setSelectedProjectId, loadProjects, projectsLoading, projectsError }}
     >
       {children}
     </AppContext.Provider>
@@ -358,42 +393,49 @@ function Landing() {
 }
 function Login() {
   const nav = useNavigate();
+  const { setToken, setUser, loadProjects, setMode } = useApp();
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault(); setErr(""); setBusy(true);
+    const form = new FormData(e.currentTarget);
+    try {
+      const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: form.get("email"), password: form.get("password") }) });
+      localStorage.setItem("specter-token", result.token); setToken(result.token); setUser(result.user); setMode("empty");
+      loadProjects(result.token).catch(() => {}); nav("/app");
+    } catch (error) { setErr(error.message); }
+    finally { setBusy(false); }
+  };
   return (
     <main className="login">
       <div className="login-card card">
         <Brand />
         <p className="eyebrow">Application entry</p>
         <h1>Welcome back.</h1>
-        <p>Explore SpecterAPI with a local demo workspace.</p>
+        <p>Sign in to view your SpecterAPI workspace.</p>
         <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (e.currentTarget.checkValidity()) nav("/app");
-          }}
+          onSubmit={submit}
         >
           <label>
             Email
-            <input type="email" required placeholder="you@company.com" />
+            <input name="email" type="email" required placeholder="you@company.com" />
           </label>
           <label>
             Password
             <input
               type="password"
+              name="password"
               required
-              minLength="4"
+              minLength="10"
               placeholder="••••••••"
             />
           </label>
-          {err && <p>{err}</p>}
-          <button className="button primary">
-            Enter workspace <ArrowRight />
+          {err && <p className="form-error" role="alert">{err}</p>}
+          <button className="button primary" disabled={busy}>
+            {busy ? "Signing in…" : <>Enter workspace <ArrowRight /></>}
           </button>
         </form>
-        <button className="text-button" onClick={() => nav("/app")}>
-          Continue with demo access
-        </button>
-        <Link to="/signup">Create a demo account</Link>
+        <Link to="/signup">Create an account</Link>
         <Link to="/forgot-password">Forgot password?</Link>
         <Link to="/">← Back to landing page</Link>
       </div>
@@ -410,8 +452,9 @@ const menu = [
   ["Settings", "/app/settings", SettingsIcon],
 ];
 function DashboardLayout() {
-  const { mode, setMode } = useApp();
+  const { mode, setMode, token, user, signOut, selectedProjectId, setSelectedProjectId, projects } = useApp();
   const [mobile, setMobile] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const loc = useLocation(),
     nav = useNavigate();
   let title = menu.find((x) => x[1] === loc.pathname)?.[0] || "Dashboard";
@@ -447,7 +490,7 @@ function DashboardLayout() {
             <HelpCircle /> Help
           </button>
           <Theme />
-          <button className="sidebar-action" onClick={() => nav("/")}>
+          <button className="sidebar-action" onClick={() => { const activeToken = token; signOut(); nav("/login"); if (activeToken) authenticatedApi("/api/auth/logout", activeToken, { method: "POST" }).catch(() => {}); }}>
             <X /> Logout
           </button>
         </div>
@@ -481,18 +524,23 @@ function DashboardLayout() {
                 Show Demo Data
               </button>
             </div>
-            <button className="project-select">
-              <span className="dot" />{" "}
-              {mode === "demo" ? "E-commerce API" : "No project"}{" "}
-              <ChevronDown />
-            </button>
+            <div className="project-picker">
+              <button className="project-select" onClick={() => setProjectMenuOpen((open) => !open)} aria-label="Switch project" aria-expanded={projectMenuOpen}>
+                <span className="dot" /> {mode === "demo" && !selectedProjectId ? "E-commerce API" : projects.find((project) => project.id === selectedProjectId)?.name || "No project"} <ChevronDown />
+              </button>
+              {projectMenuOpen && <div className="project-menu" role="menu">
+                {mode === "demo" && <button className={!selectedProjectId ? "selected" : ""} role="menuitem" onClick={() => { setSelectedProjectId(null); setProjectMenuOpen(false); }}>E-commerce API · Demo</button>}
+                {projects.map((project) => <button className={project.id === selectedProjectId ? "selected" : ""} role="menuitem" key={project.id} onClick={() => { setSelectedProjectId(project.id); setProjectMenuOpen(false); }}>{project.name}</button>)}
+                {!projects.length && mode !== "demo" && <span>No projects yet</span>}
+              </div>}
+            </div>
             <button
               className="icon-btn"
               onClick={() => alert("No new notifications.")}
             >
               <Bell />
             </button>
-            <div className="avatar">NK</div>
+            <div className="avatar" title={user?.email || "Signed in"}>{user?.email?.slice(0, 2).toUpperCase() || "SA"}</div>
           </div>
         </header>
         {mode === "demo" && (
@@ -512,7 +560,7 @@ function Empty({ icon: Icon = Database, title, children, action }) {
         <Icon />
       </div>
       <h2>{title}</h2>
-      <p>{children}</p>
+      {typeof children === "string" ? <p>{children}</p> : <div className="empty-copy">{children}</div>}
       {action && (
         <button className="button primary" onClick={action}>
           <FolderPlus /> Add Your First Project
@@ -552,39 +600,34 @@ function Content({ page }) {
 }
 function AddProject() {
   const nav = useNavigate();
-  const { setProjects } = useApp();
-  const [created, setCreated] = useState(false);
-  const submit = (e) => {
+  const { token, loadProjects, setSelectedProjectId } = useApp();
+  const [created, setCreated] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (e) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
-    setProjects((items) => [
-      ...items,
-      {
-        name: form.get("name"),
-        env: form.get("environment"),
-        id: `proj_${Date.now().toString(36)}`,
-        endpoints: 0,
-        requests: "0",
-        description: form.get("description"),
-      },
-    ]);
-    setCreated(true);
+    setBusy(true); setError("");
+    try {
+      const result = await authenticatedApi("/api/projects", token, { method: "POST", body: JSON.stringify({ name: form.get("name"), description: form.get("description") || undefined, framework: "express", environment: String(form.get("environment")).toLowerCase() }) });
+      setCreated(result); setSelectedProjectId(result.project.id); await loadProjects(token);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
   };
   return (
     <div className="page">
       <div className="page-title">
         <div>
           <h2>Add project</h2>
-          <p>
-            Set up an Express.js application. Integration stays pending until
-            backend services are connected.
-          </p>
+          <p>Set up an Express.js application to begin monitoring its runtime API traffic.</p>
         </div>
       </div>
       {created ? (
         <Empty icon={ShieldCheck} title="Project created">
-          Your project is saved locally with a Not Connected status. Add
-          middleware once the backend integration is ready.
+          <p>{created.project.name} is connected to your workspace.</p>
+          <p>Copy this project API key now. It will not be shown again.</p>
+          <div className="install"><code>{created.apiKey}</code><button className="icon-btn" onClick={() => navigator.clipboard.writeText(created.apiKey)} aria-label="Copy project API key"><Copy /></button></div>
+          <p>Project ID: <code>{created.project.id}</code></p>
           <button
             className="button primary"
             onClick={() => nav("/app/projects")}
@@ -622,9 +665,9 @@ function AddProject() {
           <label>
             Environment
             <select name="environment">
-              <option>Development</option>
-              <option>Staging</option>
-              <option>Production</option>
+              <option value="Development">Development</option>
+              <option value="Staging">Staging</option>
+              <option value="Production">Production</option>
             </select>
           </label>
           <label>
@@ -635,8 +678,9 @@ function AddProject() {
               placeholder="https://api.example.com"
             />
           </label>
-          <button className="button primary">
-            <Plus /> Create project
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <button className="button primary" disabled={busy}>
+            <Plus /> {busy ? "Creating…" : "Create project"}
           </button>
         </form>
       )}
@@ -644,7 +688,24 @@ function AddProject() {
   );
 }
 function ActivityPage({ demoMode }) {
-  const { demo } = useApp();
+  const { demo, token, selectedProjectId, projects } = useApp();
+  const [traffic, setTraffic] = useState(null);
+  const [endpoints, setEndpoints] = useState([]);
+  const [statusCodes, setStatusCodes] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (demoMode || !selectedProjectId) return;
+    let active = true; setLoading(true); setError("");
+    Promise.all([
+      authenticatedApi(`/api/projects/${selectedProjectId}/analytics/traffic`, token),
+      authenticatedApi(`/api/projects/${selectedProjectId}/endpoints?limit=10`, token),
+      authenticatedApi(`/api/projects/${selectedProjectId}/analytics/status-codes`, token),
+    ]).then(([trafficData, endpointData, codeData]) => {
+      if (active) { setTraffic(trafficData); setEndpoints(endpointData.items || []); setStatusCodes(codeData.statusCodes || []); }
+    }).catch((err) => { if (active) setError(err.message); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [demoMode, selectedProjectId, token]);
   if (!demoMode)
     return (
       <div className="page">
@@ -652,14 +713,17 @@ function ActivityPage({ demoMode }) {
           <div>
             <h2>Activity</h2>
             <p>
-              Runtime observations will appear after your project is connected.
+              {selectedProjectId ? "Request traffic and status codes from your selected project." : "Select a project to view runtime observations."}
             </p>
           </div>
         </div>
-        <Empty icon={Activity} title="No request activity yet">
-          Connect an Express.js project to begin collecting aggregated API
-          activity.
-        </Empty>
+        {loading && <p>Loading analytics…</p>}
+        {error && <p className="form-error" role="alert">{error} <button className="text-button" onClick={() => window.location.reload()}>Retry</button></p>}
+        {!selectedProjectId ? <Empty icon={Activity} title="No project selected">Create a project or select one from the project menu to load its analytics.</Empty> : <>
+          <div className="metrics"><Metric name="Requests (30 days)" value={traffic?.summary?.requests?.toLocaleString() ?? "—"} icon={Activity} /><Metric name="Average response" value={traffic?.summary?.averageResponseMs == null ? "—" : `${traffic.summary.averageResponseMs.toFixed(1)} ms`} icon={Activity} /><Metric name="Error rate" value={traffic?.summary ? `${(traffic.summary.errorRate * 100).toFixed(1)}%` : "—"} icon={AlertTriangle} /><Metric name="5xx errors" value={traffic?.summary?.errorCount?.toLocaleString() ?? "—"} icon={AlertTriangle} /></div>
+          <div className="card traffic"><div className="card-title"><p>Requests over time</p><span>Last 30 days</span></div>{traffic?.series?.length ? <ResponsiveContainer width="100%" height={260}><AreaChart data={traffic.series.map((x) => ({ ...x, name: new Date(x.bucket).toLocaleDateString() }))}><Tooltip /><Area type="monotone" dataKey="requests" stroke="#a78bfa" fill="#a78bfa" fillOpacity=".2" strokeWidth={3} /></AreaChart></ResponsiveContainer> : <p>{loading ? "Loading traffic…" : "No traffic recorded in this period."}</p>}</div>
+          <div className="split"><article className="card recent"><div className="card-title"><p>Recently observed endpoints</p></div>{endpoints.length ? endpoints.slice(0, 5).map((row) => <div className="activity" key={row.id}><span className="pulse" /><p>{row.method} {row.path}<small>{Number(row.totalRequests || 0).toLocaleString()} total requests</small></p></div>) : <p>{loading ? "Loading endpoints…" : "No endpoints discovered yet."}</p>}</article><article className="card recent"><div className="card-title"><p>Status-code breakdown</p></div>{statusCodes.length ? statusCodes.map((row) => <div className="activity" key={row.statusCode}><span className="pulse" /><p>HTTP {row.statusCode}<small>{Number(row.count).toLocaleString()} requests</small></p></div>) : <p>{loading ? "Loading status codes…" : "No status-code data yet."}</p>}</article></div>
+        </>}
       </div>
     );
   return (
@@ -709,12 +773,30 @@ function ActivityPage({ demoMode }) {
   );
 }
 function Overview({ demoMode }) {
-  const { demo } = useApp();
+  const { demo, token, projects, selectedProjectId } = useApp();
   const nav = useNavigate();
+  const [live, setLive] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (demoMode) return;
+    let active = true; setLoading(true); setError("");
+    const calls = [authenticatedApi("/api/overview", token)];
+    if (selectedProjectId) calls.push(
+      authenticatedApi(`/api/projects/${selectedProjectId}/analytics/traffic`, token),
+      authenticatedApi(`/api/projects/${selectedProjectId}/endpoints?limit=5`, token),
+      authenticatedApi(`/api/projects/${selectedProjectId}/analytics/overview`, token),
+    );
+    Promise.all(calls).then(([account, traffic, endpoints, overview]) => {
+      if (active) setLive({ account, traffic, endpoints: endpoints?.items || [], overview });
+    }).catch((err) => { if (active) setError(err.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [demoMode, token, selectedProjectId]);
   if (!demoMode)
     return (
       <div className="page overview">
-        <div className="welcome card">
+        {projects.length === 0 && <div className="welcome card">
           <p className="eyebrow">Welcome to SpecterAPI</p>
           <h2>Your API observability starts here.</h2>
           <p>
@@ -728,25 +810,27 @@ function Overview({ demoMode }) {
           >
             <FolderPlus /> Add Your First Project
           </button>
-        </div>
+        </div>}
+        {error && <p className="form-error" role="alert">{error} <button className="text-button" onClick={() => window.location.reload()}>Retry</button></p>}
+        {loading && <p>Loading dashboard data…</p>}
         <div className="metrics">
           {[
-            ["Projects", "0", Box],
-            ["Endpoints", "0", Activity],
-            ["Zombie Endpoints", "0", AlertTriangle],
-            ["Ghost Parameters", "0", Ghost],
+            ["Projects", live?.account?.projectCount ?? "—", Box],
+            ["Endpoints", live?.overview?.totalEndpoints ?? live?.account?.totalEndpoints ?? "—", Activity],
+            ["Zombie Endpoints", live?.overview?.potentialZombies ?? live?.account?.potentialZombies ?? "—", AlertTriangle],
+            ["Ghost Parameters", live?.overview?.potentialGhosts ?? live?.account?.potentialGhosts ?? "—", Ghost],
           ].map(([n, v, i]) => (
             <Metric key={n} name={n} value={v} icon={i} />
           ))}
         </div>
         <div className="split">
-          <Empty icon={Activity} title="No traffic to chart">
-            Traffic appears here after your middleware observes requests.
-          </Empty>
-          <Empty icon={ShieldCheck} title="No detections yet">
-            We’ll surface evidence once sufficient monitoring history exists.
-          </Empty>
+          <article className="card traffic">
+            <div className="card-title"><p>Traffic overview</p><span>Last 30 days</span></div>
+            {live?.traffic?.series?.length ? <ResponsiveContainer width="100%" height={210}><AreaChart data={live.traffic.series.map((x) => ({ ...x, name: new Date(x.bucket).toLocaleDateString() }))}><defs><linearGradient id="liveTraffic" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#a78bfa" stopOpacity=".5" /><stop offset="1" stopColor="#a78bfa" stopOpacity="0" /></linearGradient></defs><Tooltip /><Area type="monotone" dataKey="requests" stroke="#a78bfa" fill="url(#liveTraffic)" strokeWidth={3} /></AreaChart></ResponsiveContainer> : <p>{projects.length ? "No traffic recorded in this period." : "Traffic appears after a project receives monitored requests."}</p>}
+          </article>
+          <article className="card detection"><div className="card-title"><p>Detection summary</p><AlertTriangle /></div><div className="donut">{(live?.overview?.potentialZombies || 0) + (live?.overview?.potentialGhosts || 0)}<small>signals</small></div><p><b>{live?.overview?.potentialZombies || 0}</b> endpoints and <b>{live?.overview?.potentialGhosts || 0}</b> parameters to review.</p></article>
         </div>
+        <article className="card recent"><div className="card-title"><p>Recent activity</p><Link to="/app/endpoints">View all</Link></div>{(live?.endpoints || []).map((endpoint) => <div className="activity" key={endpoint.id}><span className="pulse" /><p>{endpoint.method} {endpoint.path} received {Number(endpoint.totalRequests || 0).toLocaleString()} requests<small>{endpoint.lastSeenAt ? new Date(endpoint.lastSeenAt).toLocaleString() : "No requests yet"}</small></p><MoreHorizontal /></div>)}{(live?.endpoints || []).length === 0 && <p>{projects.length ? "No endpoint activity yet." : "Create a project to start monitoring."}</p>}</article>
       </div>
     );
   return (
@@ -830,23 +914,15 @@ function Overview({ demoMode }) {
           "GET /api/products received 1,245 requests",
           "Potential zombie detected: DELETE /api/legacy-orders",
           "Ghost parameter observed: legacyUserId",
-        ].map((x, i) => (
-          <div className="activity" key={x}>
-            <span className="pulse" />
-            <p>
-              {x}
-              <small>{i + 2} hours ago</small>
-            </p>
-            <MoreHorizontal />
-          </div>
-        ))}
+        ].map((x, i) => <div className="activity" key={x}><span className="pulse" /><p>{x}<small>{i + 2} hours ago</small></p><MoreHorizontal /></div>)}
       </article>
     </div>
   );
 }
 function Projects({ demoMode }) {
   const [modal, setModal] = useState(false);
-  const { projects, setProjects, demo } = useApp();
+  const [detailProject, setDetailProject] = useState(null);
+  const { projects, demo, projectsLoading, projectsError } = useApp();
   let list = demoMode ? [demo.project, ...projects] : projects;
   return (
     <div className="page">
@@ -859,7 +935,9 @@ function Projects({ demoMode }) {
           <FolderPlus /> Add project
         </button>
       </div>
-      {list.length === 0 ? (
+      {projectsError && <p className="form-error" role="alert">{projectsError}</p>}
+      {projectsLoading && projects.length === 0 && <p>Loading projects…</p>}
+      {list.length === 0 && !projectsLoading ? (
         <Empty
           icon={Box}
           title="No projects connected yet"
@@ -868,7 +946,7 @@ function Projects({ demoMode }) {
           Connect an Express application and SpecterAPI will begin discovering
           its endpoints automatically.
         </Empty>
-      ) : (
+      ) : list.length > 0 && (
         <div className="project-grid">
           {list.map((p) => (
             <article className="card project" key={p.id}>
@@ -877,48 +955,59 @@ function Projects({ demoMode }) {
               </div>
               <div>
                 <span className="status">
-                  {p.id === demo.project.id
-                    ? "DEMO DATA · Connected"
-                    : "Not Connected"}
+                  {p.id === demo.project.id ? "DEMO DATA · Connected" : p.connectionStatus === "connected" ? "Connected" : "Not Connected"}
                 </span>
                 <h3>{p.name}</h3>
                 <p>
-                  {p.env} · {p.id}
+                  {(p.environment || p.env || "Development").toString().replace(/^./, (c) => c.toUpperCase())} · {p.id}
                 </p>
               </div>
               <div className="project-info">
-                <span>{p.endpoints} endpoints</span>
-                <span>{p.requests} requests</span>
-                <span>
-                  {p.id === demo.project.id
-                    ? "Active just now"
-                    : "Backend integration pending"}
-                </span>
+                <span>{p._count?.endpoints ?? p.endpoints ?? 0} endpoints</span>
+                <span>{p.connectionStatus === "connected" ? "Connected" : p.id === demo.project.id ? "DEMO DATA · Connected" : "Waiting for traffic"}</span>
+                {p.id !== demo.project.id && <button className="text-button" onClick={() => setDetailProject(p)}>View project details</button>}
               </div>
             </article>
           ))}
         </div>
       )}
       {modal && <ProjectModal close={() => setModal(false)} />}
+      {detailProject && <ProjectDetails project={detailProject} close={() => setDetailProject(null)} />}
     </div>
   );
+}
+function ProjectDetails({ project, close }) {
+  const { token } = useApp();
+  const [detail, setDetail] = useState(null);
+  const [traffic, setTraffic] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      authenticatedApi(`/api/projects/${project.id}`, token),
+      authenticatedApi(`/api/projects/${project.id}/analytics/traffic`, token),
+    ]).then(([projectData, trafficData]) => {
+      if (alive) { setDetail(projectData.project); setTraffic(trafficData.summary); }
+    }).catch((err) => { if (alive) setError(err.message); });
+    return () => { alive = false; };
+  }, [project.id, token]);
+  return <div className="modal-backdrop"><div className="modal card"><button className="icon-btn modal-close" onClick={close}><X /></button><p className="eyebrow">Project details</p><h2>{project.name}</h2>{error ? <p className="form-error" role="alert">{error}</p> : !detail ? <p>Loading project details…</p> : <><p>{detail.description || "No project description."}</p><p>Environment: {detail.environment}</p><p>Project ID: <code>{detail.id}</code></p><p>Endpoints: {detail._count?.endpoints ?? 0}</p><p>Requests (last 30 days): {traffic?.requests ?? 0}</p><p>Connection: {detail.connectionStatus || "Waiting for traffic"}</p></>}<button className="button primary" onClick={close}>Close</button></div></div>;
 }
 function ProjectModal({ close }) {
   const [step, setStep] = useState(1),
     [name, setName] = useState("");
-  const { setProjects } = useApp();
-  const finish = () => {
-    setProjects((x) => [
-      ...x,
-      {
-        name: name || "New API",
-        env: "Development",
-        id: "proj_local_01",
-        endpoints: 0,
-        requests: "0",
-      },
-    ]);
-    close();
+  const { token, loadProjects, setSelectedProjectId } = useApp();
+  const [environment, setEnvironment] = useState("development");
+  const [created, setCreated] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const finish = async () => {
+    setBusy(true); setError("");
+    try {
+      const result = await authenticatedApi("/api/projects", token, { method: "POST", body: JSON.stringify({ name: name.trim(), framework: "express", environment }) });
+      setCreated(result); setSelectedProjectId(result.project.id); await loadProjects(token);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
   };
   return (
     <div className="modal-backdrop">
@@ -926,8 +1015,16 @@ function ProjectModal({ close }) {
         <button className="icon-btn modal-close" onClick={close}>
           <X />
         </button>
-        <p className="eyebrow">Set up project · {step}/3</p>
-        {step === 1 ? (
+        <p className="eyebrow">{created ? "Project created · key shown once" : `Set up project · ${step}/3`}</p>
+        {created ? (
+          <>
+            <h2>Copy your project key</h2>
+            <p>This key is shown only once. Store it securely in your application environment.</p>
+            <div className="install"><code>{created.apiKey}</code><button className="icon-btn" onClick={() => navigator.clipboard.writeText(created.apiKey)} aria-label="Copy project API key"><Copy /></button></div>
+            <p>Project ID: <code>{created.project.id}</code></p>
+            <button className="button primary" onClick={close}>Done</button>
+          </>
+        ) : step === 1 ? (
           <>
             <h2>Project details</h2>
             <label>
@@ -940,10 +1037,10 @@ function ProjectModal({ close }) {
             </label>
             <label>
               Environment
-              <select>
-                <option>Development</option>
-                <option>Staging</option>
-                <option>Production</option>
+              <select value={environment} onChange={(e) => setEnvironment(e.target.value)}>
+                <option value="development">Development</option>
+                <option value="staging">Staging</option>
+                <option value="production">Production</option>
               </select>
             </label>
             <button className="button primary" onClick={() => setStep(2)}>
@@ -966,10 +1063,7 @@ function ProjectModal({ close }) {
                 <Copy />
               </button>
             </div>
-            <p>
-              Add your generated Project ID <code>proj_local_01</code> to your
-              Express middleware configuration.
-            </p>
+            <p>After creating the project, use its Project ID and one-time API key in your Express middleware configuration.</p>
             <button className="button primary" onClick={() => setStep(3)}>
               I’ve installed it <ArrowRight />
             </button>
@@ -984,18 +1078,23 @@ function ProjectModal({ close }) {
             <div className="waiting">
               <span className="pulse" /> Waiting for first request
             </div>
-            <button className="button primary" onClick={finish}>
-              Finish setup
+            <button className="button primary" onClick={finish} disabled={busy || !name.trim()}>
+              {busy ? "Creating…" : "Create project"}
             </button>
           </>
         )}
+        {error && <p className="form-error" role="alert">{error}</p>}
       </div>
     </div>
   );
 }
 function TablePage({ type, demoMode }) {
-  const { demo } = useApp();
+  const { demo, token, selectedProjectId } = useApp();
   const [query, setQuery] = useState("");
+  const [liveRows, setLiveRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [selectedEndpoint, setSelectedEndpoint] = useState(null);
   const labels = {
     endpoints: [
       "Endpoints",
@@ -1013,6 +1112,20 @@ function TablePage({ type, demoMode }) {
       "Request observations and access instrumentation are required before detection.",
     ],
   }[type];
+  useEffect(() => {
+    if (demoMode || !selectedProjectId) return;
+    let active = true; setLoading(true); setError("");
+    const path = type === "ghosts"
+      ? `/api/projects/${selectedProjectId}/detections/ghosts`
+      : type === "zombies"
+        ? `/api/projects/${selectedProjectId}/detections/zombies`
+        : `/api/projects/${selectedProjectId}/endpoints?limit=100`;
+    authenticatedApi(path, token).then((data) => {
+      const items = type === "endpoints" ? (data.items || []) : (data.detections || []).map((d) => ({ ...d, endpoint: d.endpoint || {}, parameter: d.parameter || {} }));
+      if (active) setLiveRows(items);
+    }).catch((err) => { if (active) setError(err.message); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [demoMode, selectedProjectId, token, type]);
   let rows =
     type === "endpoints"
       ? demo.endpoints
@@ -1030,8 +1143,14 @@ function TablePage({ type, demoMode }) {
             <h2>{labels[0]}</h2>
             <p>Evidence-backed signals from your production traffic.</p>
           </div>
+          <div className="filters">
+            <label className="search"><Search /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search…" /></label>
+            <button className="button outline"><SlidersHorizontal /> Filters</button>
+          </div>
         </div>
-        <Empty
+        {loading && <p>Loading {labels[0].toLowerCase()}…</p>}
+        {error && <p className="form-error" role="alert">{error} <button className="text-button" onClick={() => window.location.reload()}>Retry</button></p>}
+        {!selectedProjectId ? <Empty icon={Activity} title="No project selected">Choose a project to load its {labels[0].toLowerCase()}.</Empty> : liveRows.length === 0 && !loading ? <Empty
           icon={
             type === "ghosts"
               ? Ghost
@@ -1042,7 +1161,12 @@ function TablePage({ type, demoMode }) {
           title={labels[1]}
         >
           {labels[2]}
-        </Empty>
+        </Empty> : <div className="table-card card"><table><thead><tr>{(type === "ghosts" ? ["Parameter", "Endpoint", "Location", "Observed", "Risk", "Status"] : ["Method", "Route", "Total requests", "Status", "Last seen"]).map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{liveRows.filter((item) => type === "ghosts" ? `${item.parameter.name} ${item.endpoint.method} ${item.endpoint.path}`.toLowerCase().includes(query.toLowerCase()) : `${item.method} ${item.path}`.toLowerCase().includes(query.toLowerCase())).map((item) => {
+          const endpoint = type === "ghosts" ? item.endpoint : item;
+          const cells = type === "ghosts" ? [item.parameter.name || "Unknown", `${endpoint.method || ""} ${endpoint.path || ""}`, item.parameter.location || "—", Number(item.parameter.totalObservations || 0).toLocaleString(), `${item.riskScore ?? "—"}`, item.status || "—"] : [item.method, item.path, Number(item.totalRequests || 0).toLocaleString(), item.status || "—", item.lastSeenAt ? new Date(item.lastSeenAt).toLocaleString() : "—"];
+          return <tr key={item.id} onClick={() => endpoint.id && setSelectedEndpoint(endpoint)}>{cells.map((cell, index) => <td key={index}>{index === 0 && type !== "ghosts" ? <span className={`method ${cell}`}>{cell}</span> : index === cells.length - 1 ? <span className="status">{cell}</span> : cell}</td>)}</tr>;
+        })}</tbody></table></div>}
+        {selectedEndpoint && <EndpointDetails projectId={selectedProjectId} endpoint={selectedEndpoint} close={() => setSelectedEndpoint(null)} />}
       </div>
     );
   let heads =
@@ -1111,6 +1235,17 @@ function TablePage({ type, demoMode }) {
     </div>
   );
 }
+function EndpointDetails({ projectId, endpoint, close }) {
+  const { token } = useApp();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    authenticatedApi(`/api/projects/${projectId}/analytics/endpoints/${endpoint.id}`, token).then((analytics) => { if (active) setData({ endpoint, analytics }); }).catch((err) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, [projectId, endpoint.id, token]);
+  return <div className="modal-backdrop"><div className="modal card"><button className="icon-btn modal-close" onClick={close}><X /></button><p className="eyebrow">Endpoint details</p><h2>{endpoint.method} {endpoint.path}</h2>{error ? <p className="form-error" role="alert">{error}</p> : !data ? <p>Loading endpoint analytics…</p> : <><p>Status: {data.analytics.status}</p><p>Total requests: {Number(data.analytics.totalRequests || 0).toLocaleString()}</p><p>Average response: {data.analytics.averageResponseMs == null ? "—" : `${data.analytics.averageResponseMs.toFixed(1)} ms`}</p><p>Error rate: {(data.analytics.errorRate * 100).toFixed(1)}%</p><p>Last seen: {data.analytics.lastSeenAt ? new Date(data.analytics.lastSeenAt).toLocaleString() : "—"}</p><h3>Status codes</h3>{data.analytics.statusCodes?.length ? data.analytics.statusCodes.map((row) => <p key={row.statusCode}>{row.statusCode}: {row.count}</p>) : <p>No status-code data yet.</p>}</>}<button className="button primary" onClick={close}>Close</button></div></div>;
+}
 function Settings() {
   const { dark, setDark } = useApp();
   const [threshold, setThreshold] = useState(60);
@@ -1158,17 +1293,7 @@ function Settings() {
               </div>
             </label>
           ) : i === 2 ? (
-            <div className="install">
-              <code>sk_live_•••••••••9812</code>
-              <button
-                className="icon-btn"
-                onClick={() =>
-                  alert("A fresh placeholder key would be generated here.")
-                }
-              >
-                <Copy />
-              </button>
-            </div>
+            <ApiKeySettings />
           ) : (
             <label className="switch-label">
               Store request metadata{" "}
@@ -1181,6 +1306,22 @@ function Settings() {
       ))}
     </div>
   );
+}
+function ApiKeySettings() {
+  const { token, selectedProjectId } = useApp();
+  const [keys, setKeys] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!selectedProjectId) { setKeys([]); return; }
+    let active = true; setLoading(true); setError("");
+    authenticatedApi(`/api/projects/${selectedProjectId}/keys`, token).then((data) => { if (active) setKeys(data.keys || []); }).catch((err) => { if (active) setError(err.message); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [selectedProjectId, token]);
+  if (!selectedProjectId) return <p>Select a project to view its API key metadata.</p>;
+  if (loading) return <p>Loading API key metadata…</p>;
+  if (error) return <p className="form-error" role="alert">{error}</p>;
+  return keys.length ? <div className="install"><code>{keys.map((key) => `${key.name} · ${key.prefix}${key.revokedAt ? " (revoked)" : ""}`).join("\n")}</code></div> : <p>No API key metadata found.</p>;
 }
 function LandingExtension() {
   const [sent, setSent] = useState(false);
@@ -1424,7 +1565,19 @@ function MvpLanding() {
 }
 function SignUp() {
   const nav = useNavigate();
-  const [done, setDone] = useState(false);
+  const { setToken, setUser, loadProjects, setMode } = useApp();
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault(); setErr(""); setBusy(true);
+    const form = new FormData(e.currentTarget);
+    try {
+      const result = await api("/api/auth/register", { method: "POST", body: JSON.stringify({ email: form.get("email"), password: form.get("password") }) });
+      localStorage.setItem("specter-token", result.token); setToken(result.token); setUser(result.user); setMode("empty");
+      loadProjects(result.token).catch(() => {}); nav("/app");
+    } catch (error) { setErr(error.message); }
+    finally { setBusy(false); }
+  };
   return (
     <main className="login">
       <div className="login-card card">
@@ -1432,10 +1585,7 @@ function SignUp() {
         <p className="eyebrow">Create workspace</p>
         <h1>Start exploring clearly.</h1>
         <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (e.currentTarget.checkValidity()) setDone(true);
-          }}
+          onSubmit={submit}
         >
           <label>
             Name
@@ -1443,30 +1593,22 @@ function SignUp() {
           </label>
           <label>
             Email
-            <input type="email" required placeholder="you@company.com" />
+            <input name="email" type="email" required placeholder="you@company.com" />
           </label>
           <label>
             Password
             <input
               type="password"
-              minLength="4"
+              name="password"
+              minLength="10"
               required
-              placeholder="At least 4 characters"
+              placeholder="At least 10 characters"
             />
           </label>
-          {done ? (
-            <button
-              className="button primary"
-              type="button"
-              onClick={() => nav("/app")}
-            >
-              Continue to dashboard <ArrowRight />
-            </button>
-          ) : (
-            <button className="button primary">
-              Create demo account <UserPlus />
-            </button>
-          )}
+          {err && <p className="form-error" role="alert">{err}</p>}
+          <button className="button primary" disabled={busy}>
+            {busy ? "Creating account…" : <>Create account <UserPlus /></>}
+          </button>
         </form>
         <Link to="/login">Already have an account? Sign in</Link>
       </div>
@@ -1475,36 +1617,21 @@ function SignUp() {
 }
 function ForgotPassword() {
   const nav = useNavigate();
-  const [done, setDone] = useState(false);
   return (
     <main className="login">
       <div className="login-card card">
         <Brand />
         <p className="eyebrow">Account recovery</p>
         <h1>Reset your password.</h1>
-        <p>
-          Enter your email to simulate a password reset. No email is sent in
-          this frontend demo.
-        </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (e.currentTarget.checkValidity()) setDone(true);
-          }}
-        >
+        <p>Password reset is not available yet because the backend does not provide a reset endpoint.</p>
+        <form onSubmit={(e) => e.preventDefault()}>
           <label>
             Email
             <input type="email" required placeholder="you@company.com" />
           </label>
-          {done ? (
-            <p className="success">
-              Demo reset request recorded. Backend delivery is pending.
-            </p>
-          ) : (
-            <button className="button primary">
-              Request reset <LockKeyhole />
-            </button>
-          )}
+          <button className="button primary" type="button" disabled>
+            Password reset unavailable <LockKeyhole />
+          </button>
         </form>
         <button className="text-button" onClick={() => nav("/login")}>
           Back to sign in
@@ -1515,21 +1642,23 @@ function ForgotPassword() {
 }
 function Root() {
   let loc = useLocation();
+  const navigate = useNavigate();
   return (
     <AppProvider>
-      {loc.pathname.startsWith("/app") ? (
-        <DashboardLayout />
-      ) : loc.pathname === "/login" ? (
-        <Login />
-      ) : loc.pathname === "/signup" ? (
-        <SignUp />
-      ) : loc.pathname === "/forgot-password" ? (
-        <ForgotPassword />
-      ) : (
-        <MvpLanding />
-      )}
+      <RouteContent pathname={loc.pathname} navigate={navigate} />
     </AppProvider>
   );
+}
+function RouteContent({ pathname, navigate }) {
+  const { token, authReady } = useApp();
+  useEffect(() => {
+    if (authReady && pathname.startsWith("/app") && !token) navigate("/login", { replace: true });
+  }, [authReady, pathname, token, navigate]);
+  if (pathname.startsWith("/app")) return !authReady ? <main className="login"><p>Checking your session…</p></main> : token ? <DashboardLayout /> : null;
+  if (pathname === "/login") return <Login />;
+  if (pathname === "/signup") return <SignUp />;
+  if (pathname === "/forgot-password") return <ForgotPassword />;
+  return <MvpLanding />;
 }
 export default function App() {
   return (
