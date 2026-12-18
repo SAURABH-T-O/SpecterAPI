@@ -1,0 +1,14 @@
+{
+  "name": "specter-monitoring-sample",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Real Express-to-SpecterAPI monitoring integration check",
+  "scripts": {
+    "start": "node server.js",
+    "e2e": "node e2e.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "specterapi": "file:../../specterapi-sdk"
+  }
+}
