@@ -1,0 +1,14 @@
+{
+  "name": "specterapi",
+  "version": "0.1.0",
+  "description": "Privacy-first Express monitoring SDK for SpecterAPI",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "scripts": {
+    "test": "node --test"
+  }
+}
