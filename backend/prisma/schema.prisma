@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(320)
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  projects     Project[]
+}
+
+model Project {
+  id               String            @id @default(uuid()) @db.Uuid
+  ownerId          String            @db.Uuid
+  name             String            @db.VarChar(120)
+  description      String?           @db.VarChar(1000)
+  framework        String            @default("express") @db.VarChar(40)
+  environment      String            @default("development") @db.VarChar(30)
+  connectionStatus String            @default("not_connected") @db.VarChar(30)
+  lastActivityAt   DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  owner            User              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  keys             ApiKey[]
+  endpoints        Endpoint[]
+  detections       DetectionResult[]
+  settings         ProjectSettings?
+
+  @@index([ownerId, createdAt])
+}
+
+model ApiKey {
+  id         String    @id @default(uuid()) @db.Uuid
+  projectId  String    @db.Uuid
+  keyHash    String    @unique
+  prefix     String    @db.VarChar(24)
+  name       String    @default("default") @db.VarChar(80)
+  revokedAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  project    Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, revokedAt])
+}
+
+model IngestedBatch {
+  id         String   @id @default(uuid()) @db.Uuid
+  projectId  String   @db.Uuid
+  batchId    String   @db.Uuid
+  receivedAt DateTime @default(now())
+
+  @@unique([projectId, batchId])
+  @@index([receivedAt])
+}
+
+model Endpoint {
+  id            String            @id @default(uuid()) @db.Uuid
+  projectId     String            @db.Uuid
+  method        String            @db.VarChar(12)
+  path          String            @db.VarChar(500)
+  firstSeenAt   DateTime          @default(now())
+  lastSeenAt    DateTime?
+  totalRequests BigInt            @default(0)
+  avgResponseMs Float?
+  status        String            @default("monitoring") @db.VarChar(32)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  stats         RequestStat[]
+  parameters    Parameter[]
+  detections    DetectionResult[]
+
+  @@unique([projectId, method, path])
+  @@index([projectId, lastSeenAt])
+}
+
+model RequestStat {
+  id            String   @id @default(uuid()) @db.Uuid
+  endpointId    String   @db.Uuid
+  bucket        DateTime
+  requestCount  Int      @default(0)
+  avgResponseMs Float?
+  statusCodes   Json     @default("{}")
+  endpoint      Endpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@unique([endpointId, bucket])
+  @@index([bucket])
+}
+
+model Parameter {
+  id                String            @id @default(uuid()) @db.Uuid
+  endpointId        String            @db.Uuid
+  name              String            @db.VarChar(160)
+  location          String            @db.VarChar(16)
+  firstObservedAt   DateTime          @default(now())
+  lastObservedAt    DateTime?
+  totalObservations BigInt            @default(0)
+  endpoint          Endpoint          @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  stats             ParameterStat[]
+  detections        DetectionResult[]
+
+  @@unique([endpointId, name, location])
+  @@index([endpointId, lastObservedAt])
+}
+
+model ParameterStat {
+  id           String    @id @default(uuid()) @db.Uuid
+  parameterId  String    @db.Uuid
+  bucket       DateTime
+  observations Int       @default(0)
+  parameter    Parameter @relation(fields: [parameterId], references: [id], onDelete: Cascade)
+
+  @@unique([parameterId, bucket])
+  @@index([bucket])
+}
+
+model DetectionResult {
+  id             String     @id @default(uuid()) @db.Uuid
+  projectId      String     @db.Uuid
+  endpointId     String?    @db.Uuid
+  parameterId    String?    @db.Uuid
+  kind           String     @db.VarChar(24)
+  status         String     @db.VarChar(32)
+  riskScore      Int
+  confidence     Float
+  evidence       Json
+  recommendation String
+  calculatedAt   DateTime   @default(now())
+  project        Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  endpoint       Endpoint?  @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  parameter      Parameter? @relation(fields: [parameterId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, kind, status, calculatedAt])
+}
+
+model ProjectSettings {
+  id                      String   @id @default(uuid()) @db.Uuid
+  projectId               String   @unique @db.Uuid
+  zombieInactivityDays    Int      @default(60)
+  ghostInactivityDays     Int      @default(30)
+  minimumMonitoringDays   Int      @default(14)
+  monitoringEnabled       Boolean  @default(true)
+  excludedRoutes          String[] @default([])
+  excludedParameterNames  String[] @default([])
+  excludedHeaders         String[] @default(["authorization", "cookie", "set-cookie"])
+  retentionDays           Int      @default(365)
+  detectionFrequencyHours Int      @default(24)
+  project                 Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
